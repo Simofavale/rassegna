@@ -428,3 +428,22 @@ svg.ion { fill: currentColor; stroke: none; }
   .side-h { font-family: var(--f-title); font-style: italic; font-size: 26px; margin: 4px 0 16px; }
   .side .pod img { width: 84px; height: 84px; }
 }
+
+/* ---------- Ultima ora ---------- */
+.hour-sep { font: 700 12px var(--f-mono); text-transform: uppercase; color: var(--muted); margin: 10px 4px -4px; display: flex; align-items: center; gap: 10px; }
+.hour-sep::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+#view.wide .feed > .hour-sep { grid-column: 1 / -1; }
+.live-card { display: flex; gap: 14px; align-items: flex-start; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 14px; cursor: pointer; box-shadow: var(--shadow); }
+.lc-time { flex: none; width: 56px; display: flex; flex-direction: column; align-items: flex-start; }
+.lc-time b { font: 700 18px var(--f-mono); color: #e2504c; }
+.lc-time small { font: 10.5px var(--f-mono); color: var(--muted); margin-top: 2px; line-height: 1.2; }
+.lc-body { flex: 1; min-width: 0; }
+.lc-src { display: flex; align-items: center; gap: 4px; font: 11px var(--f-mono); color: var(--muted); text-transform: uppercase; margin-bottom: 6px; }
+.lc-src .logo { width: 18px; height: 18px; margin: 0 0 0 -5px; }
+.lc-src .logo:first-child { margin-left: 0; }
+.lc-src span:last-child { margin-left: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.live-card h3 { font-family: var(--f-title); font-weight: 700; font-size: calc(17px * var(--fs)); line-height: 1.28; margin: 0; }
+.live-card p { margin: 6px 0 0; font-size: 14px; color: var(--ink-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.lc-img { flex: none; width: 84px; height: 84px; border-radius: 10px; overflow: hidden; background: var(--pill); }
+.lc-img img, .lc-img .grad { width: 100%; height: 100%; object-fit: cover; }
+@media (max-width: 380px) { .lc-img { width: 64px; height: 64px; } .lc-time { width: 48px; } }

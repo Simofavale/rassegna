@@ -146,6 +146,8 @@ function dayLabel(t) {
   if (diff <= 0) return 'oggi'; if (diff === 1) return 'ieri';
   return d.toLocaleDateString('it-IT', { day: 'numeric', month: 'short' });
 }
+const hhmm = t => new Date(t).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+const pubTime = s => s.first || s.time;   // quando è uscita la notizia (primo articolo)
 function ago(t) { const m = Math.max(1, Math.round((Date.now() - t) / 6e4)); if (m < 60) return m + ' min fa'; const h = Math.round(m / 60); if (h < 24) return h + 'h fa'; return Math.round(h / 24) + 'g fa'; }
 const catName = id => (D.categories.find(c => c.id === id) || {}).name || id;
 function toast(msg, ms = 2200, onClick) {
@@ -156,10 +158,13 @@ function toast(msg, ms = 2200, onClick) {
 // ---------- colonne ----------
 function columns() {
   const cats = [...D.categories];
+  if (!cats.some(c => c.id === 'ultima-ora')) { const i = cats.findIndex(c => c.id === 'top-news'); cats.splice(i >= 0 ? i + 1 : 2, 0, { id: 'ultima-ora', name: 'Ultima ora', kind: 'smart' }); }
   if (!cats.some(c => c.id === 'testate')) { const i = cats.findIndex(c => c.id === 'locali'); cats.splice(i >= 0 ? i + 1 : 3, 0, { id: 'testate', name: 'Testate', kind: 'smart' }); }
   const base = [...cats, ...P.custom.map(c => ({ ...c, kind: 'custom' }))];
   const order = P.order || base.map(c => c.id);
-  const ids = [...order.filter(id => base.some(c => c.id === id)), ...base.map(c => c.id).filter(id => !order.includes(id))];
+  const ids = order.filter(id => base.some(c => c.id === id));
+  // colonne nuove (es. "Ultima ora"): inserite subito dopo quella che le precede nell'ordine standard
+  base.forEach((c, k) => { if (ids.includes(c.id)) return; const prev = k > 0 ? ids.indexOf(base[k - 1].id) : -1; ids.splice(prev + 1, 0, c.id); });
   return ids.map(id => base.find(c => c.id === id));
 }
 const visibleCols = () => columns().filter(c => !P.hidden.includes(c.id));
@@ -211,6 +216,7 @@ function storiesFor(col) {
   const now = Date.now(), all = visibleStories();
   const hours = s => (now - s.time) / 36e5;
   if (col === 'top-news') return topNews(all);
+  if (col === 'ultima-ora') return all.filter(s => now - pubTime(s) < 3 * 36e5 && pubTime(s) <= now + 5 * 6e4 && itSources(s) >= 1).sort((a, b) => pubTime(b) - pubTime(a));
   if (col === 'per-te') {
     const favs = new Set(P.fav), interests = [...P.interests, ...P.places, ...P.authors.map(a => a)];
     const personal = favs.size || interests.length;
@@ -266,7 +272,7 @@ function card(s) {
   return `<article class="card" data-open="${s.id}">
     <div class="card-media">${media(s)}${logos(s)}</div>
     <div class="card-body">
-      <div class="time">${I.clock}<span>${dayLabel(s.time)}</span>${s.n > 1 ? `<span class="nsrc">· ${s.n} fonti</span>` : ''}</div>
+      <div class="time">${I.clock}<span>${dayLabel(pubTime(s))} alle ${hhmm(pubTime(s))}</span>${s.n > 1 ? `<span class="nsrc">· ${s.n} fonti</span>` : ''}</div>
       <h2 class="title"><span>${esc(s.title)}</span></h2>
       <p class="summary">${esc(s.summary || s.articles[0]?.desc || '')} <span class="more">Leggi di più</span></p>
     </div>
@@ -367,6 +373,18 @@ function viewColumn(col) {
   const cc = P.custom.find(x => x.id === col);
   if (cc && cc.sources.length === 1 && !cc.keywords.length && !(cc.cats || []).length) return viewTestata(cc.sources[0], true);
   const c = columns().find(x => x.id === col);
+  if (col === 'ultima-ora') {
+    const list = storiesFor('ultima-ora');
+    const h = `<div class="col-head top-head"><div><h2>Ultima ora</h2><div class="kicker" style="margin-top:4px">Le notizie uscite nelle ultime 3 ore · ${list.length} notizie</div></div><button class="pill" data-refresh>${I.refresh}<span>Aggiorna</span></button></div>`;
+    let lastHour = null;
+    const item = st => {
+      const t = pubTime(st), hr = new Date(t).getHours();
+      const sep = hr !== lastHour ? `<div class="hour-sep">Ore ${String(hr).padStart(2, '0')}:00</div>` : '';
+      lastHour = hr;
+      return sep + liveCard(st);
+    };
+    return paged('c:ultima-ora', list, item, h, `<div class="empty"><h3>Nessuna notizia nelle ultime 3 ore</h3><p>Tocca Aggiorna per scaricare le ultime notizie.</p></div>`);
+  }
   if (col === 'top-news') {
     const list = storiesFor('top-news');
     const h = `<div class="col-head top-head"><h2>Le top news di oggi</h2><button class="pill" data-listentop>${I.head}<span>Ascolta</span></button></div>`;
@@ -409,6 +427,20 @@ function testataItems(name) {
   const out = [];
   for (const s of D.stories) for (const a of s.articles) if (a.src === name) out.push({ s, a });
   return out.sort((x, y) => y.a.time - x.a.time);
+}
+// scheda compatta dell'ultima ora: orario di uscita in evidenza
+function liveCard(st) {
+  const t = pubTime(st), min = Math.max(1, Math.round((Date.now() - t) / 6e4));
+  const imgs = st.images?.length ? st.images : (st.image ? [st.image] : []);
+  return `<article class="live-card" data-open="${st.id}">
+    <div class="lc-time"><b>${hhmm(t)}</b><small>${min < 60 ? min + ' min fa' : Math.floor(min / 60) + ' h ' + (min % 60) + ' min fa'}</small></div>
+    <div class="lc-body">
+      <div class="lc-src">${st.sources.slice(0, 4).map(x => `<span class="logo" title="${esc(x.src)}"><img loading="lazy" alt="" src="${fav(x.domain)}"></span>`).join('')}<span>${esc(titleCase(st.sources[0]?.src || ''))}${st.n > 1 ? ` e altre ${st.n - 1}` : ''}</span></div>
+      <h3>${esc(st.title)}</h3>
+      ${st.summary ? `<p>${esc(firstSentences(st.summary, 1))}</p>` : ''}
+    </div>
+    ${imgs.length ? `<div class="lc-img"><img loading="lazy" referrerpolicy="no-referrer" alt="" src="${esc(imgs[0])}" data-alt="${esc(imgs.slice(1).join('\n'))}" data-grad="${grad(st.cat)}" onerror="__imgErr(this)"></div>` : ''}
+  </article>`;
 }
 function artCard({ s, a }) {
   return `<article class="card" data-open="${s.id}">
@@ -503,7 +535,7 @@ function viewStory(id) {
     <button class="back" data-back aria-label="Indietro">${I.back}</button>
     <div class="hero">${media(s)}</div>
     <div class="d-body">
-      <div class="time">${I.clock}<span>${dayLabel(s.time)}</span>&nbsp;${I.refresh}<span>${ago(s.time)}</span></div>
+      <div class="time">${I.clock}<span>Uscita ${dayLabel(pubTime(s))} alle ${hhmm(pubTime(s))}</span>${s.time - pubTime(s) > 15 * 6e4 ? `&nbsp;·&nbsp;${I.refresh}<span>aggiornata ${ago(s.time)}</span>` : ''}</div>
       <h1 class="d-title"><span>${esc(s.title)}</span></h1>
       <div class="d-actions">
         <button class="pill-btn" data-listen="${id}">${I.head}<span>Ascolta</span></button>
