@@ -49,6 +49,7 @@ const KEY = 'rassegna:v1';
 const DEF = { order: null, hidden: [], custom: [], fav: [], muted: [], feedOn: [], localOff: [], pending: [], places: [], authors: [], interests: [], saved: [], histData: {}, history: [], fs: 1, theme: 'auto', lastCol: 'per-te' };
 let P;
 try { P = { ...DEF, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { P = { ...DEF }; }
+if (P.lastCol === 'ultima-ora') P.lastCol = 'per-te';
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(P)); } catch { } };
 const applyPrefs = () => {
   document.documentElement.style.setProperty('--fs', P.fs);
@@ -314,8 +315,9 @@ function route() {
   closeDrawer();
   $('#view').classList.remove('wide', 'two');
   $('#topbar').classList.toggle('hidden', !(parts.length === 0 || parts[0] === 'c'));
-  setTab(parts[0] === 'cronologia' ? 'cronologia' : parts[0] === 'profilo' || parts[0] === 't' ? 'profilo' : parts[0] === 'chiedi' ? 'chiedi' : 'adesso');
+  setTab(parts[0] === 'c' && parts[1] === 'ultima-ora' ? 'live' : parts[0] === 'cronologia' ? 'cronologia' : parts[0] === 'profilo' || parts[0] === 't' ? 'profilo' : parts[0] === 'chiedi' ? 'chiedi' : 'adesso');
   if (!loaded) { $('#view').innerHTML = `<div class="feed">${skel(3)}</div>`; return; }
+  if (params.get('drawer') === '1') setTimeout(openDrawer, 150);
   if (parts.length === 0) return viewColumn(P.lastCol);
   if (parts[0] === 'c') return viewColumn(parts[1]);
   if (parts[0] === 'n') return viewStory(parts[1]);
@@ -360,13 +362,13 @@ function more(n) {
 // ---------- vista: colonna ----------
 function renderChips(active) {
   const nav = $('#chips');
-  nav.innerHTML = visibleCols().map(c => `<a class="chip ${c.id === active ? 'on' : ''}" href="#/c/${c.id}" data-col="${c.id}">${esc(c.name)}</a>`).join('')
+  nav.innerHTML = visibleCols().filter(c => c.id !== 'ultima-ora').map(c => `<a class="chip ${c.id === active ? 'on' : ''}" href="#/c/${c.id}" data-col="${c.id}">${esc(c.name)}</a>`).join('')
     + `<button class="chip chip-edit" data-editmenu aria-label="Personalizza il menu">${I.pen}</button>`;
   const on = nav.querySelector('.on'); if (on) nav.scrollLeft = on.offsetLeft - nav.clientWidth / 2 + on.clientWidth / 2;
 }
 function viewColumn(col) {
   if (!columns().some(c => c.id === col)) col = 'per-te';
-  P.lastCol = col; save();
+  if (col !== 'ultima-ora') { P.lastCol = col; save(); }
   renderChips(col);
   if (col === 'podcast') return paged('c:podcast', D.podcasts, podCard);
   if (col === 'testate') return viewTestateList();
@@ -827,7 +829,7 @@ async function removeUserSource(name) {
   } catch (err) { toast(err.auth ? 'Autorizzazione GitHub non valida: riaggiungila da “Aggiungi testata”' : err.message, 5000); if (err.auth) try { localStorage.removeItem(GH_KEY); } catch { } }
 }
 function colRows(editing) {
-  const cols = columns();
+  const cols = columns().filter(c => c.id !== 'ultima-ora');
   return cols.map((c, i) => `<li class="${P.hidden.includes(c.id) ? 'off' : ''}" data-colgo="${c.id}">${editing ? `<span class="dh" aria-label="Trascina per spostare">${I.grip}</span>` : ''}
     ${c.kind === 'smart' ? I.chip : c.kind === 'custom' ? I.custom : c.kind === 'local' ? `<span class="ci" style="color:#16a34a">${I.pin}</span>` : I.folder}<span class="grow">${esc(c.name)}</span>
     ${editing ? `<button class="mini" data-colhide="${c.id}" aria-label="Mostra/nascondi">${I.eye}</button>
