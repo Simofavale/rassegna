@@ -61,6 +61,11 @@ jobs:
     concurrency:
       group: rassegna-deploy
       cancel-in-progress: false
+    permissions:
+      contents: write    # per creare il commit "di pubblicazione" (non sposta main)
+      pages: write
+      id-token: write
+      actions: read
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -76,7 +81,11 @@ jobs:
             const arts = await github.rest.actions.listWorkflowRunArtifacts({ owner, repo, run_id: context.runId, name: 'github-pages' });
             const art = arts.data.artifacts[0];
             if (!art) throw new Error('Artefatto del sito non trovato');
-            const version = `${context.sha}-${context.runId}-${process.env.GITHUB_RUN_ATTEMPT || 1}`;
+            // GitHub Pages vuole come identificativo il codice di un commit vero: ne creiamo uno nuovo
+            // a ogni giro (stesso contenuto del commit attuale), senza spostare il ramo main.
+            const head = await github.rest.git.getCommit({ owner, repo, commit_sha: context.sha });
+            const fresh = await github.rest.git.createCommit({ owner, repo, message: `Pubblicazione automatica ${new Date().toISOString()}`, tree: head.data.tree.sha, parents: [context.sha] });
+            const version = fresh.data.sha;
             const oidc = await core.getIDToken();
             const res = await github.request('POST /repos/{owner}/{repo}/pages/deployments', { owner, repo, artifact_id: art.id, pages_build_version: version, oidc_token: oidc });
             core.info(`Pubblicazione creata: ${version}`);
