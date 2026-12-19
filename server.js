@@ -13,6 +13,7 @@ const ROOT = __dirname;
 const FEEDS = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/feeds.json'), 'utf8'));
 const readJSON = (f, d) => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, f), 'utf8')); } catch { return d; } };
 const { discoverFeed } = require('./lib-discover');
+const { enrichSummaries } = require('./lib-summary');
 // Feed trovati automaticamente per le testate dell'elenco: spenti di default, si accendono dall'app
 const FEEDS_FOUND = readJSON('data/feeds-scoperti.json', []).map(f => ({ ...f, def: false }));
 // Testate aggiunte dall'utente tramite link (file cifrato scritto dall'app, decifrato con RASSEGNA_KEY)
@@ -285,7 +286,7 @@ function buildStories(items) {
     const head = centralItem(pool, its);
     const headDesc = cleanDesc(head.desc, head.title);
     const descs = pool.map(i => cleanDesc(i.desc, i.title)).filter(d => d.length > 60).sort((a, b) => b.length - a.length);
-    const summary = trim(headDesc.length > 80 ? headDesc : (descs[0] || headDesc || ''), 520);
+    const summary = trim(headDesc.length > 80 ? headDesc : (descs[0] || headDesc || ''), 700);
     const votes = {}; for (const i of its) { votes[i.cat] = (votes[i.cat] || 0) + (i.feedCat ? 2 : 1); }
     const cat = Object.entries(votes).sort((a, b) => b[1] - a[1])[0][0];
     const cats = [...new Set([cat, ...Object.keys(votes).filter(k => votes[k] >= 2), ...secondaryCats(its.map(i => i.title).join(' ')), ...(its.some(i => i.local) ? ['locali'] : [])])];
@@ -296,7 +297,7 @@ function buildStories(items) {
     return {
       id, title: head.title, summary, image, images, cat, cats, time: latest, first: its[0].time,
       sources: srcs, n: srcs.length,
-      articles: its.slice().sort((a, b) => b.time - a.time).map(i => ({ src: i.src, domain: i.domain, title: i.title, desc: trim(cleanDesc(i.desc, i.title), 300), link: i.link, time: i.time, tr: i.srcLang || null, author: i.author })),
+      articles: its.slice().sort((a, b) => b.time - a.time).map(i => ({ src: i.src, domain: i.domain, title: i.title, desc: trim(cleanDesc(i.desc, i.title), 500), link: i.link, time: i.time, tr: i.srcLang || null, author: i.author })),
     };
   });
 }
@@ -458,6 +459,8 @@ async function refresh() {
   const itItems = await italianize(items);
   let stories = buildStories(itItems);
   stories.sort((a, b) => b.time - a.time);
+  // riassunti più ricchi: sintesi dell'inizio degli articoli delle diverse testate
+  try { await enrichSummaries(stories, { cacheFile: path.join(ROOT, 'data/articles-cache.json'), pool }); } catch (e) { console.warn('riassunti:', e.message); }
   // completa immagini mancanti (solo notizie più rilevanti)
   const need = stories.filter(s => !s.image).sort((a, b) => b.n - a.n || b.time - a.time).slice(0, 220);
   await pool(need, 12, async s => { for (const a of s.articles.slice(0, 2)) { const im = await ogImage(a.link); if (im) { s.image = im; s.images = [im]; break; } } });

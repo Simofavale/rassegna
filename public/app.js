@@ -149,6 +149,13 @@ function dayLabel(t) {
 }
 const hhmm = t => new Date(t).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
 const pubTime = s => s.first || s.time;   // quando è uscita la notizia (primo articolo)
+// testo per le card: frasi intere fino a circa n caratteri (mai tagliate a metà)
+function cardText(t, n) {
+  const parts = t.match(/[^.!?]+[.!?]+["”»’)]*\s*/g) || [t];
+  let out = '';
+  for (const p of parts) { if (out && (out + p).length > n) break; out += p; }
+  return out.trim() || t;
+}
 function ago(t) { const m = Math.max(1, Math.round((Date.now() - t) / 6e4)); if (m < 60) return m + ' min fa'; const h = Math.round(m / 60); if (h < 24) return h + 'h fa'; return Math.round(h / 24) + 'g fa'; }
 const catName = id => (D.categories.find(c => c.id === id) || {}).name || id;
 function toast(msg, ms = 2200, onClick) {
@@ -275,7 +282,7 @@ function card(s) {
     <div class="card-body">
       <div class="time">${I.clock}<span>${dayLabel(pubTime(s))} alle ${hhmm(pubTime(s))}</span>${s.n > 1 ? `<span class="nsrc">· ${s.n} fonti</span>` : ''}</div>
       <h2 class="title"><span>${esc(s.title)}</span></h2>
-      <p class="summary">${esc(s.summary || s.articles[0]?.desc || '')} <span class="more">Leggi di più</span></p>
+      <p class="summary">${esc(cardText(s.summary || s.articles[0]?.desc || '', 460))} <span class="more">Leggi tutto</span></p>
     </div>
     <div class="actions">
       <button class="act" data-listen="${s.id}" aria-label="Ascolta">${I.head}</button>
@@ -439,7 +446,7 @@ function liveCard(st) {
     <div class="lc-body">
       <div class="lc-src">${st.sources.slice(0, 4).map(x => `<span class="logo" title="${esc(x.src)}"><img loading="lazy" alt="" src="${fav(x.domain)}"></span>`).join('')}<span>${esc(titleCase(st.sources[0]?.src || ''))}${st.n > 1 ? ` e altre ${st.n - 1}` : ''}</span></div>
       <h3>${esc(st.title)}</h3>
-      ${st.summary ? `<p>${esc(firstSentences(st.summary, 1))}</p>` : ''}
+      ${st.summary ? `<p>${esc(cardText(st.summary, 300))}</p>` : ''}
     </div>
     ${imgs.length ? `<div class="lc-img"><img loading="lazy" referrerpolicy="no-referrer" alt="" src="${esc(imgs[0])}" data-alt="${esc(imgs.slice(1).join('\n'))}" data-grad="${grad(st.cat)}" onerror="__imgErr(this)"></div>` : ''}
   </article>`;
@@ -450,7 +457,7 @@ function artCard({ s, a }) {
     <div class="card-body">
       <div class="time">${I.clock}<span>${dayLabel(a.time)} ${new Date(a.time).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}</span>${s.n > 1 ? `<span class="nsrc">· anche su altre ${s.n - 1} testate</span>` : ''}</div>
       <h2 class="title"><span>${esc(a.title)}</span></h2>
-      <p class="summary">${esc(a.desc || s.summary || '')} <span class="more">Leggi di più</span></p>
+      <p class="summary">${esc(cardText(a.desc && a.desc.length > 160 ? a.desc : (s.summary || a.desc || ''), 460))} <span class="more">Leggi tutto</span></p>
     </div>
     <div class="actions">
       <button class="act" data-listen="${s.id}" aria-label="Ascolta">${I.head}</button>
