@@ -1013,9 +1013,9 @@ function gemSetupModal(onDone) {
   const m = $('#modal'); m.hidden = false;
   m.innerHTML = `<form class="sheet" id="gemForm"><h3>Collega Gemini</h3>
     <p>L'abbonamento Gemini non si collega alle app: serve una <b>chiave API</b>, che si crea gratis con lo stesso account Google.</p>
-    <p style="margin:0 0 8px">1. Tocca il pulsante: si apre Google AI Studio.<br>2. Accedi con il tuo account Google e tocca <b>Create API key</b>.<br>3. Copia la chiave (inizia con <code>AIza</code>) e incollala qui.</p>
+    <p style="margin:0 0 8px">1. Tocca il pulsante: si apre Google AI Studio.<br>2. Accedi con il tuo account Google e tocca <b>Create API key</b>.<br>3. Tocca <b>Copia chiave</b> e incollala qui (inizia con <code>AQ.</code> oppure <code>AIza</code>).</p>
     <a class="pill" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="display:inline-block;margin-bottom:8px">Apri Google AI Studio</a>
-    <input type="text" id="gemTok" placeholder="Incolla qui la chiave AIza…" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+    <input type="text" id="gemTok" placeholder="Incolla qui la chiave Gemini…" autocapitalize="off" autocorrect="off" spellcheck="false" required>
     <p class="hint" style="margin-top:8px">La chiave resta salvata solo su questo dispositivo. Le domande che fai vengono inviate a Google per la risposta.</p>
     <p id="gemMsg" class="hint"></p>
     <div class="row"><button type="button" data-close>Annulla</button><button class="primary">Collega</button></div></form>`;
