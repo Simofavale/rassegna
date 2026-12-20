@@ -915,17 +915,21 @@ async function gemModels() {
   const names = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
     .map(m => m.name.replace(/^models\//, ''))
     .filter(n => /^gemini/.test(n) && !/embed|image|tts|audio|live|robotics|computer|vision|exp-/.test(n));
-  const rank = n => (n === 'gemini-helium' ? 0 : /flash/.test(n) && !/lite/.test(n) ? 1 : /^gemini-[a-z]+$/.test(n) ? 2 : /lite/.test(n) ? 3 : /pro/.test(n) ? 4 : 5);
+  const rank = n => (n === 'gemini-flash-latest' ? 0 : /^gemini-[\d.]+-flash$/.test(n) ? 1 : n === 'gemini-helium' ? 2 : /flash/.test(n) && !/lite|omni/.test(n) ? 3 : /lite/.test(n) ? 4 : /omni/.test(n) ? 6 : /pro/.test(n) ? 7 : 5);
   return names.sort((a, b) => rank(a) - rank(b));
 }
+// La ricerca Google di Gemini richiede la fatturazione attiva: con il livello gratuito risponde 429.
+// In quel caso si riprova subito senza ricerca e lo si ricorda per un giorno.
+const GEM_NOSEARCH = 'rassegna:gemini-nosearch';
+const searchBlocked = () => { try { return Date.now() - Number(localStorage.getItem(GEM_NOSEARCH) || 0) < 24 * 36e5; } catch { return false; } };
 async function gemGenerate(contents, system) {
   let models = [];
   try { const saved = localStorage.getItem(GEM_MODEL); if (saved) models.push(saved); } catch { }
   for (const m of await gemModels()) if (!models.includes(m)) models.push(m);
   let lastErr = null;
-  for (const model of models.slice(0, 6)) {
-    for (const withSearch of [true, false]) {
-      const body = { contents, systemInstruction: { parts: [{ text: system }] }, generationConfig: { temperature: 0.4, maxOutputTokens: 1400 } };
+  for (const model of models.slice(0, 8)) {
+    for (const withSearch of searchBlocked() ? [false] : [true, false]) {
+      const body = { contents, systemInstruction: { parts: [{ text: system + (withSearch ? '' : '\n- In questa risposta NON hai la ricerca web: per il contesto usa gli articoli forniti e le tue conoscenze generali, e segnala che gli sviluppi più recenti potrebbero non essere inclusi.') }] }, generationConfig: { temperature: 0.4, maxOutputTokens: 4096 } };
       if (withSearch) body.tools = [{ google_search: {} }];
       const r = await fetch(`${GEM_API}/models/${model}:generateContent`, { method: 'POST', headers: { 'x-goog-api-key': gemKey(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       if (r.ok) {
@@ -935,13 +939,16 @@ async function gemGenerate(contents, system) {
         if (!text) { lastErr = new Error('Risposta vuota'); break; }
         try { localStorage.setItem(GEM_MODEL, model); } catch { }
         const gm = cand.groundingMetadata || {};
-        return { text, model, web: (gm.groundingChunks || []).map(c => c.web).filter(Boolean), queries: gm.webSearchQueries || [] };
+        return { text, model, search: withSearch, web: (gm.groundingChunks || []).map(c => c.web).filter(Boolean), queries: gm.webSearchQueries || [] };
       }
       const err = await r.json().catch(() => ({}));
       lastErr = Object.assign(new Error(err.error?.message || 'Errore ' + r.status), { status: r.status });
-      if (r.status === 401 || r.status === 403 && /API key|permission|credential/i.test(lastErr.message)) throw Object.assign(lastErr, { auth: true });
-      if (r.status === 400 && withSearch) continue;            // ricerca non supportata: riprova senza
-      break;                                                    // 404/429/altro: prova il modello successivo
+      if (r.status === 401 || (r.status === 403 && /API key|permission|credential/i.test(lastErr.message))) throw Object.assign(lastErr, { auth: true });
+      if (withSearch && (r.status === 429 || r.status === 400 || r.status === 403)) {   // ricerca non disponibile: stesso modello senza ricerca
+        if (r.status === 429) try { localStorage.setItem(GEM_NOSEARCH, String(Date.now())); } catch { }
+        continue;
+      }
+      break;   // 404 (modello ritirato), 429 sul modello, 503 (sovraccarico): prova il modello successivo
     }
   }
   throw lastErr || new Error('Nessun modello Gemini disponibile');
@@ -983,7 +990,7 @@ function mdLite(t) {
 }
 async function aiAnswer(q, ctx, convo) {
   const box = document.createElement('div'); box.className = 'qa';
-  box.innerHTML = `<div class="q">${esc(q)}</div><div class="a"><p class="thinking">${I.spark} Gemini sta cercando la risposta…</p></div>`;
+  box.innerHTML = `<div class="q">${esc(q)}</div><div class="a"><p class="thinking">${I.spark} Gemini sta preparando la risposta… può richiedere fino a un minuto</p></div>`;
   $('#answers').prepend(box);
   box.scrollIntoView({ behavior: 'smooth', block: 'start' });
   let general = null;
@@ -999,7 +1006,7 @@ async function aiAnswer(q, ctx, convo) {
     const web = r.web.filter(w => w.uri && !seen.has(w.title) && seen.add(w.title)).slice(0, 8);
     box.querySelector('.a').innerHTML = mdLite(r.text) + `
       <div class="cites">${arts.map(a => a && a.link ? `<a href="${esc(a.link)}" target="_blank" rel="noopener">${esc(titleCase(a.src))}</a>` : '').join('')}${web.map(w => `<a href="${esc(w.uri)}" target="_blank" rel="noopener">🔎 ${esc(w.title || 'web')}</a>`).join('')}</div>
-      <div class="ai-foot">Gemini · ${esc(r.model)}${r.queries.length ? ' · ricerca: ' + esc(r.queries.slice(0, 2).join(', ')) : ''}</div>`;
+      <div class="ai-foot">Gemini · ${esc(r.model)}${r.search ? (r.queries.length ? ' · ricerca: ' + esc(r.queries.slice(0, 2).join(', ')) : ' · con ricerca web') : ' · senza ricerca web'}</div>`;
   } catch (err) {
     convo.pop();
     if (err.auth) { try { localStorage.removeItem(GEM_KEY); } catch { } }
