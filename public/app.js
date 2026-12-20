@@ -857,6 +857,8 @@ function viewSettings(head) {
     ${getKey() ? `<div class="group-h">Condividi l'accesso</div>
     <p class="hint">La rassegna è privata: la vede solo chi ha questo link. Mandalo solo a chi vuoi tu.</p>
     <div class="seg"><button class="pill" data-copylink>Copia il link privato</button></div>` : ''}
+    <div class="group-h">Chiedi con Gemini</div><p class="hint">${gemKey() ? 'Collegato: le domande in “Chiedi” ricevono risposte di Gemini, con ricerca Google e fonti.' : 'Non collegato: “Chiedi” cerca solo tra le notizie della rassegna.'}</p>
+    <div class="seg">${gemKey() ? '<button class="pill" data-gemoff>Scollega Gemini</button>' : '<button class="pill on" data-gemsetup>Collega Gemini</button>'}</div>
     ${repoInfo() ? `<div class="group-h">Collegamento GitHub</div><p class="hint">${ghToken() ? 'Collegato: il pulsante ↻ aggiorna le notizie sul momento e puoi aggiungere testate.' : 'Non collegato: il pulsante ↻ carica l’ultimo aggiornamento automatico (ogni 15 minuti circa).'}</p>
     <div class="seg">${ghToken() ? '<button class="pill" data-ghoff>Scollega</button>' : '<button class="pill on" data-ghsetup>Collega GitHub</button>'}</div>` : ''}
     <div class="group-h">Apri su iPhone o iPad</div>
@@ -878,23 +880,162 @@ function viewSettings(head) {
   });
 }
 
-// ---------- vista: chiedi ----------
+// ---------- vista: chiedi (risposte di Gemini, con ricerca Google e fonti) ----------
 const ASK_LOG = [];
+const GEM_KEY = 'rassegna:gemini', GEM_MODEL = 'rassegna:gemini-model';
+const gemKey = () => { try { return localStorage.getItem(GEM_KEY) || ''; } catch { return ''; } };
+const GEM_API = 'https://generativelanguage.googleapis.com/v1beta';
+
 function viewAsk(storyId, q) {
   current = { key: 'chiedi' };
   const s = storyId && getStory(storyId);
-  const sugg = s ? ['Cosa scrivono le diverse testate?', 'Quali sono gli ultimi aggiornamenti?', 'Ci sono notizie collegate?', 'Ci sono podcast su questo tema?']
+  const ai = !!gemKey();
+  const sugg = s ? ['Perché è importante?', 'Qual è il contesto?', 'Cosa succede adesso?', 'Chi sono i protagonisti?', 'Cosa scrivono le diverse testate?']
     : ['Cosa è successo oggi?', ...storiesFor('top-news').slice(0, 3).map(x => x.title.split(/[,:–—]/)[0].slice(0, 48))];
   $('#view').innerHTML = `${s ? `<div class="page-h"><button class="icon-btn" data-back>${I.back}</button><h1>Chiedi</h1><span></span></div>` : ''}
     <div class="ask-hero"><div class="orb">${I.spark}</div><h1>${s ? 'Approfondisci la notizia' : 'Chiedi alle notizie'}</h1>
-    <p>${s ? esc(s.title) : 'Fai una domanda: cerco tra tutte le notizie e gli articoli delle ultime 72 ore e cito sempre le fonti.'}</p></div>
+    <p>${s ? esc(s.title) : ai ? 'Fai una domanda: Gemini risponde usando le notizie di oggi e la ricerca Google, citando le fonti.' : 'Fai una domanda: cerco tra le notizie delle ultime 72 ore e cito sempre le fonti.'}</p>
+    ${ai ? '<div class="ai-badge">Risposte di Gemini</div>' : `<button class="pill on" data-gemsetup>${I.spark} Collega Gemini per risposte vere</button>`}</div>
     <form class="ask-form" id="askForm"><input id="askQ" placeholder="${s ? 'Chiedi qualcosa su questa notizia…' : 'Chiedi qualcosa sulle notizie…'}" autocomplete="off"><button>Invia</button></form>
     <div class="sugg">${sugg.map(x => `<button data-q="${esc(x)}">${esc(x)}</button>`).join('')}</div>
     <div id="answers"></div>`;
-  $('#askForm').addEventListener('submit', e => { e.preventDefault(); const v = $('#askQ').value.trim(); if (v) { answer(v, s); $('#askQ').value = ''; } });
-  $('.sugg').addEventListener('click', e => { const b = e.target.closest('[data-q]'); if (b) answer(b.dataset.q, s); });
-  if (q) answer(q, s);
+  const convo = [];   // conversazione con Gemini per le domande successive
+  const ask = v => (gemKey() ? aiAnswer(v, s, convo) : answer(v, s));
+  $('#askForm').addEventListener('submit', e => { e.preventDefault(); const v = $('#askQ').value.trim(); if (v) { ask(v); $('#askQ').value = ''; } });
+  $('.sugg').addEventListener('click', e => { const b = e.target.closest('[data-q]'); if (b) ask(b.dataset.q); });
+  if (q) ask(q);
 }
+
+// modelli Gemini disponibili per la chiave (i nomi cambiano spesso: si sceglie in automatico)
+async function gemModels() {
+  const r = await fetch(`${GEM_API}/models?pageSize=200`, { headers: { 'x-goog-api-key': gemKey() } });
+  if (r.status === 400 || r.status === 401 || r.status === 403) throw Object.assign(new Error('Chiave Gemini non valida'), { auth: true });
+  if (!r.ok) throw new Error('Gemini non raggiungibile (' + r.status + ')');
+  const j = await r.json();
+  const names = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+    .map(m => m.name.replace(/^models\//, ''))
+    .filter(n => /^gemini/.test(n) && !/embed|image|tts|audio|live|robotics|computer|vision|exp-/.test(n));
+  const rank = n => (n === 'gemini-helium' ? 0 : /flash/.test(n) && !/lite/.test(n) ? 1 : /^gemini-[a-z]+$/.test(n) ? 2 : /lite/.test(n) ? 3 : /pro/.test(n) ? 4 : 5);
+  return names.sort((a, b) => rank(a) - rank(b));
+}
+async function gemGenerate(contents, system) {
+  let models = [];
+  try { const saved = localStorage.getItem(GEM_MODEL); if (saved) models.push(saved); } catch { }
+  for (const m of await gemModels()) if (!models.includes(m)) models.push(m);
+  let lastErr = null;
+  for (const model of models.slice(0, 6)) {
+    for (const withSearch of [true, false]) {
+      const body = { contents, systemInstruction: { parts: [{ text: system }] }, generationConfig: { temperature: 0.4, maxOutputTokens: 1400 } };
+      if (withSearch) body.tools = [{ google_search: {} }];
+      const r = await fetch(`${GEM_API}/models/${model}:generateContent`, { method: 'POST', headers: { 'x-goog-api-key': gemKey(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (r.ok) {
+        const j = await r.json();
+        const cand = (j.candidates || [])[0] || {};
+        const text = (cand.content?.parts || []).map(x => x.text || '').join('').trim();
+        if (!text) { lastErr = new Error('Risposta vuota'); break; }
+        try { localStorage.setItem(GEM_MODEL, model); } catch { }
+        const gm = cand.groundingMetadata || {};
+        return { text, model, web: (gm.groundingChunks || []).map(c => c.web).filter(Boolean), queries: gm.webSearchQueries || [] };
+      }
+      const err = await r.json().catch(() => ({}));
+      lastErr = Object.assign(new Error(err.error?.message || 'Errore ' + r.status), { status: r.status });
+      if (r.status === 401 || r.status === 403 && /API key|permission|credential/i.test(lastErr.message)) throw Object.assign(lastErr, { auth: true });
+      if (r.status === 400 && withSearch) continue;            // ricerca non supportata: riprova senza
+      break;                                                    // 404/429/altro: prova il modello successivo
+    }
+  }
+  throw lastErr || new Error('Nessun modello Gemini disponibile');
+}
+const GEM_SYSTEM = () => `Sei l'assistente di "Rassegna", una rassegna stampa italiana. Oggi è ${new Date().toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}.
+Rispondi in italiano, in modo preciso, alla domanda SPECIFICA dell'utente.
+Regole:
+- NON riassumere e NON ripetere la notizia che l'utente ha già letto (te la fornisco solo come contesto): chi fa una domanda vuole informazioni in più.
+- Dai valore aggiunto: contesto, antefatti, cause, retroscena, dati e cifre, chi sono i protagonisti, cosa succede adesso, opinioni diverse, conseguenze.
+- Usa gli articoli forniti e, quando servono informazioni ulteriori, più recenti o di contesto, la ricerca Google.
+- Se un'informazione non è confermata o non la trovi, dillo chiaramente. Non inventare nulla.
+- Stile: diretto, niente premesse ("Ecco…", "Certo…"). Di norma 80–220 parole; usa elenchi puntati brevi quando aiutano e il grassetto per i punti chiave.`;
+function storyContext(s) {
+  const arts = s.articles.slice(0, 10).map((a, i) => `[${i + 1}] ${titleCase(a.src)} — ${a.title}${a.desc ? ' — ' + a.desc : ''} (${new Date(a.time).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })})`).join('\n');
+  return `NOTIZIA CHE L'UTENTE HA GIÀ LETTO (non ripeterla):\nTitolo: ${s.title}\nRiassunto: ${s.summary || ''}\nArticoli delle testate:\n${arts}`;
+}
+function generalContext(q) {
+  const qt = tokens(q);
+  let pool = visibleStories();
+  const scored = pool.map(s => { const st = s._tok || tokens(s.title + ' ' + s.summary); let k = 0; for (const w of qt) if (st.has(w)) k++; return [k + Math.min(s.n, 8) * 0.1, s]; })
+    .sort((a, b) => b[0] - a[0]).slice(0, 8).map(x => x[1]);
+  const list = (scored.length ? scored : storiesFor('top-news').slice(0, 8));
+  return { stories: list, text: `NOTIZIE DI OGGI DALLA RASSEGNA (usale se pertinenti):\n${list.map((s, i) => `(${i + 1}) ${s.title} — ${firstSentences(s.summary || '', 2)} [fonti: ${s.sources.slice(0, 4).map(x => titleCase(x.src)).join(', ')}]`).join('\n')}` };
+}
+// markdown essenziale → HTML (grassetto, elenchi, paragrafi)
+function mdLite(t) {
+  const lines = esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*(?!\s)([^*]+?)\*(?!\*)/g, '$1<i>$2</i>').split('\n');
+  let html = '', list = null;
+  for (const raw of lines) {
+    const l = raw.trim();
+    const m = l.match(/^(?:[-*•]|\d+[.)])\s+(.*)/);
+    if (m) { const tag = /^\d/.test(l) ? 'ol' : 'ul'; if (list !== tag) { if (list) html += `</${list}>`; html += `<${tag}>`; list = tag; } html += `<li>${m[1]}</li>`; continue; }
+    if (list) { html += `</${list}>`; list = null; }
+    if (/^#{1,4}\s/.test(l)) html += `<p><b>${l.replace(/^#+\s/, '')}</b></p>`;
+    else if (l) html += `<p>${l}</p>`;
+  }
+  if (list) html += `</${list}>`;
+  return html;
+}
+async function aiAnswer(q, ctx, convo) {
+  const box = document.createElement('div'); box.className = 'qa';
+  box.innerHTML = `<div class="q">${esc(q)}</div><div class="a"><p class="thinking">${I.spark} Gemini sta cercando la risposta…</p></div>`;
+  $('#answers').prepend(box);
+  box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  let general = null;
+  if (!convo.length) {
+    const c = ctx ? storyContext(ctx) : (general = generalContext(q)).text;
+    convo.push({ role: 'user', parts: [{ text: `${c}\n\nDOMANDA: ${q}` }] });
+  } else convo.push({ role: 'user', parts: [{ text: q }] });
+  try {
+    const r = await gemGenerate(convo, GEM_SYSTEM());
+    convo.push({ role: 'model', parts: [{ text: r.text }] });
+    const arts = ctx ? ctx.articles.slice(0, 6) : (general ? general.stories.slice(0, 5).map(s => ({ ...s.articles[0], storyId: s.id })) : []);
+    const seen = new Set();
+    const web = r.web.filter(w => w.uri && !seen.has(w.title) && seen.add(w.title)).slice(0, 8);
+    box.querySelector('.a').innerHTML = mdLite(r.text) + `
+      <div class="cites">${arts.map(a => a && a.link ? `<a href="${esc(a.link)}" target="_blank" rel="noopener">${esc(titleCase(a.src))}</a>` : '').join('')}${web.map(w => `<a href="${esc(w.uri)}" target="_blank" rel="noopener">🔎 ${esc(w.title || 'web')}</a>`).join('')}</div>
+      <div class="ai-foot">Gemini · ${esc(r.model)}${r.queries.length ? ' · ricerca: ' + esc(r.queries.slice(0, 2).join(', ')) : ''}</div>`;
+  } catch (err) {
+    convo.pop();
+    if (err.auth) { try { localStorage.removeItem(GEM_KEY); } catch { } }
+    box.querySelector('.a').innerHTML = `<p>${err.auth ? 'La chiave Gemini non è valida o è stata revocata.' : err.status === 429 ? 'Hai raggiunto il limite di domande gratuite di Gemini per ora: riprova tra poco.' : 'Gemini non ha risposto: ' + esc(err.message)}</p>
+      ${err.auth ? `<button class="pill on" data-gemsetup>Collega di nuovo Gemini</button>` : ''}`;
+  }
+}
+
+// collegamento della chiave Gemini (una volta per dispositivo, resta solo qui)
+function gemSetupModal(onDone) {
+  const m = $('#modal'); m.hidden = false;
+  m.innerHTML = `<form class="sheet" id="gemForm"><h3>Collega Gemini</h3>
+    <p>L'abbonamento Gemini non si collega alle app: serve una <b>chiave API</b>, che si crea gratis con lo stesso account Google.</p>
+    <p style="margin:0 0 8px">1. Tocca il pulsante: si apre Google AI Studio.<br>2. Accedi con il tuo account Google e tocca <b>Create API key</b>.<br>3. Copia la chiave (inizia con <code>AIza</code>) e incollala qui.</p>
+    <a class="pill" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="display:inline-block;margin-bottom:8px">Apri Google AI Studio</a>
+    <input type="text" id="gemTok" placeholder="Incolla qui la chiave AIza…" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+    <p class="hint" style="margin-top:8px">La chiave resta salvata solo su questo dispositivo. Le domande che fai vengono inviate a Google per la risposta.</p>
+    <p id="gemMsg" class="hint"></p>
+    <div class="row"><button type="button" data-close>Annulla</button><button class="primary">Collega</button></div></form>`;
+  $('#gemForm').onsubmit = async e => {
+    e.preventDefault();
+    const k = $('#gemTok').value.trim();
+    $('#gemMsg').textContent = 'Verifico la chiave…';
+    try { localStorage.setItem(GEM_KEY, k); localStorage.removeItem(GEM_MODEL); } catch { }
+    try {
+      const models = await gemModels();
+      if (!models.length) throw new Error('Nessun modello disponibile per questa chiave');
+      m.hidden = true; toast('Gemini collegato');
+      onDone && onDone();
+    } catch (err) {
+      try { localStorage.removeItem(GEM_KEY); } catch { }
+      $('#gemMsg').textContent = err.auth ? 'Chiave non valida: controlla di averla copiata tutta.' : err.message;
+    }
+  };
+}
+
 function answer(q, ctx) {
   const box = document.createElement('div'); box.className = 'qa';
   const cites = []; const cite = a => { let i = cites.findIndex(c => c.link === a.link); if (i < 0) { cites.push(a); i = cites.length - 1; } return `<span class="cite">${i + 1}</span>`; };
@@ -1070,7 +1211,7 @@ function toggleList(key, val, on) {
   for (const k of Object.keys(mem)) if (k.startsWith('c:')) delete mem[k];
 }
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-refresh],[data-editmenu],[data-listentop],[data-copylink],[data-homeguide],[data-menucol],[data-ghsetup],[data-ghoff],[data-feedtoggle],[data-localtoggle],[data-addsrc],[data-removeuser],[data-listen],[data-save],[data-share],[data-ask],[data-open],[data-pod],[data-back],[data-acc],[data-fs],[data-more-arts],[data-more-pods],[data-ent],[data-fav],[data-mute],[data-unmute],[data-follow],[data-unfollow],[data-goto],[data-colgo],[data-colup],[data-colhide],[data-coldel],[data-newcol],[data-theme],[data-setfs],[data-reload],[data-reset],[data-clear-history],[data-close]');
+  const t = e.target.closest('[data-refresh],[data-editmenu],[data-gemsetup],[data-gemoff],[data-listentop],[data-copylink],[data-homeguide],[data-menucol],[data-ghsetup],[data-ghoff],[data-feedtoggle],[data-localtoggle],[data-addsrc],[data-removeuser],[data-listen],[data-save],[data-share],[data-ask],[data-open],[data-pod],[data-back],[data-acc],[data-fs],[data-more-arts],[data-more-pods],[data-ent],[data-fav],[data-mute],[data-unmute],[data-follow],[data-unfollow],[data-goto],[data-colgo],[data-colup],[data-colhide],[data-coldel],[data-newcol],[data-theme],[data-setfs],[data-reload],[data-reset],[data-clear-history],[data-close]');
   if (!t) return;
   if (e.target.closest('.dh')) return;
   const d = t.dataset;
@@ -1113,6 +1254,8 @@ document.addEventListener('click', e => {
   if ('homeguide' in d) return homeGuide();
   if ('listentop' in d) return listenTop(t);
   if ('editmenu' in d) { openDrawer(); $('#editCols').click(); return; }
+  if ('gemsetup' in d) return gemSetupModal(() => route());
+  if ('gemoff' in d) { try { localStorage.removeItem(GEM_KEY); localStorage.removeItem(GEM_MODEL); } catch { } toast('Gemini scollegato'); return viewSettings($('.page-h').outerHTML); }
   if ('ghsetup' in d) return ghSetupModal('Per aggiornare le notizie sul momento e aggiungere testate.', () => viewSettings($('.page-h').outerHTML));
   if ('ghoff' in d) { try { localStorage.removeItem(GH_KEY); } catch { } return viewSettings($('.page-h').outerHTML); }
   if (d.menucol) { toggleMenuColumn(d.menucol, d.val); return route(); }
