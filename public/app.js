@@ -857,7 +857,7 @@ function viewSettings(head) {
     ${getKey() ? `<div class="group-h">Condividi l'accesso</div>
     <p class="hint">La rassegna è privata: la vede solo chi ha questo link. Mandalo solo a chi vuoi tu.</p>
     <div class="seg"><button class="pill" data-copylink>Copia il link privato</button></div>` : ''}
-    <div class="group-h">Chiedi con Gemini</div><p class="hint">${gemKey() ? 'Collegato: le domande in “Chiedi” ricevono risposte di Gemini, con ricerca Google e fonti.' : 'Non collegato: “Chiedi” cerca solo tra le notizie della rassegna.'}</p>
+    <div class="group-h">Chiedi con Gemini</div><p class="hint">${gemKey() ? 'Collegato: le domande in “Chiedi” ricevono risposte di Gemini, a partire dagli articoli della rassegna.' : 'Non collegato: “Chiedi” cerca solo tra le notizie della rassegna.'}</p>
     <div class="seg">${gemKey() ? '<button class="pill" data-gemoff>Scollega Gemini</button>' : '<button class="pill on" data-gemsetup>Collega Gemini</button>'}</div>
     ${repoInfo() ? `<div class="group-h">Collegamento GitHub</div><p class="hint">${ghToken() ? 'Collegato: il pulsante ↻ aggiorna le notizie sul momento e puoi aggiungere testate.' : 'Non collegato: il pulsante ↻ carica l’ultimo aggiornamento automatico (ogni 15 minuti circa).'}</p>
     <div class="seg">${ghToken() ? '<button class="pill" data-ghoff>Scollega</button>' : '<button class="pill on" data-ghsetup>Collega GitHub</button>'}</div>` : ''}
@@ -880,7 +880,7 @@ function viewSettings(head) {
   });
 }
 
-// ---------- vista: chiedi (risposte di Gemini, con ricerca Google e fonti) ----------
+// ---------- vista: chiedi (risposte rapide di Gemini, livello gratuito) ----------
 const ASK_LOG = [];
 const GEM_KEY = 'rassegna:gemini', GEM_MODEL = 'rassegna:gemini-model';
 const gemKey = () => { try { return localStorage.getItem(GEM_KEY) || ''; } catch { return ''; } };
@@ -894,7 +894,7 @@ function viewAsk(storyId, q) {
     : ['Cosa è successo oggi?', ...storiesFor('top-news').slice(0, 3).map(x => x.title.split(/[,:–—]/)[0].slice(0, 48))];
   $('#view').innerHTML = `${s ? `<div class="page-h"><button class="icon-btn" data-back>${I.back}</button><h1>Chiedi</h1><span></span></div>` : ''}
     <div class="ask-hero"><div class="orb">${I.spark}</div><h1>${s ? 'Approfondisci la notizia' : 'Chiedi alle notizie'}</h1>
-    <p>${s ? esc(s.title) : ai ? 'Fai una domanda: Gemini risponde usando le notizie di oggi e la ricerca Google, citando le fonti.' : 'Fai una domanda: cerco tra le notizie delle ultime 72 ore e cito sempre le fonti.'}</p>
+    <p>${s ? esc(s.title) : ai ? 'Fai una domanda: Gemini risponde partendo dalle notizie di oggi e indica gli articoli usati.' : 'Fai una domanda: cerco tra le notizie delle ultime 72 ore e cito sempre le fonti.'}</p>
     ${ai ? '<div class="ai-badge">Risposte di Gemini</div>' : `<button class="pill on" data-gemsetup>${I.spark} Collega Gemini per risposte vere</button>`}</div>
     <form class="ask-form" id="askForm"><input id="askQ" placeholder="${s ? 'Chiedi qualcosa su questa notizia…' : 'Chiedi qualcosa sulle notizie…'}" autocomplete="off"><button>Invia</button></form>
     <div class="sugg">${sugg.map(x => `<button data-q="${esc(x)}">${esc(x)}</button>`).join('')}</div>
@@ -918,47 +918,68 @@ async function gemModels() {
   const rank = n => (n === 'gemini-flash-latest' ? 0 : /^gemini-[\d.]+-flash$/.test(n) ? 1 : n === 'gemini-helium' ? 2 : /flash/.test(n) && !/lite|omni/.test(n) ? 3 : /lite/.test(n) ? 4 : /omni/.test(n) ? 6 : /pro/.test(n) ? 7 : 5);
   return names.sort((a, b) => rank(a) - rank(b));
 }
-// La ricerca Google di Gemini richiede la fatturazione attiva: con il livello gratuito risponde 429.
-// In quel caso si riprova subito senza ricerca e lo si ricorda per un giorno.
-const GEM_NOSEARCH = 'rassegna:gemini-nosearch';
-const searchBlocked = () => { try { return Date.now() - Number(localStorage.getItem(GEM_NOSEARCH) || 0) < 24 * 36e5; } catch { return false; } };
-async function gemGenerate(contents, system) {
-  let models = [];
-  try { const saved = localStorage.getItem(GEM_MODEL); if (saved) models.push(saved); } catch { }
-  for (const m of await gemModels()) if (!models.includes(m)) models.push(m);
-  let lastErr = null;
-  for (const model of models.slice(0, 8)) {
-    for (const withSearch of searchBlocked() ? [false] : [true, false]) {
-      const body = { contents, systemInstruction: { parts: [{ text: system + (withSearch ? '' : '\n- In questa risposta NON hai la ricerca web: per il contesto usa gli articoli forniti e le tue conoscenze generali, e segnala che gli sviluppi più recenti potrebbero non essere inclusi.') }] }, generationConfig: { temperature: 0.4, maxOutputTokens: 4096 } };
-      if (withSearch) body.tools = [{ google_search: {} }];
-      const r = await fetch(`${GEM_API}/models/${model}:generateContent`, { method: 'POST', headers: { 'x-goog-api-key': gemKey(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      if (r.ok) {
-        const j = await r.json();
-        const cand = (j.candidates || [])[0] || {};
-        const text = (cand.content?.parts || []).map(x => x.text || '').join('').trim();
-        if (!text) { lastErr = new Error('Risposta vuota'); break; }
-        try { localStorage.setItem(GEM_MODEL, model); } catch { }
-        const gm = cand.groundingMetadata || {};
-        return { text, model, search: withSearch, web: (gm.groundingChunks || []).map(c => c.web).filter(Boolean), queries: gm.webSearchQueries || [] };
-      }
+// Modelli rapidi del livello gratuito (misurati: ~0,5 s al primo testo, ~2 s in tutto). Quelli "flash" più
+// recenti sono spesso sovraccarichi e impiegano 20–90 s: restano solo come ultima risorsa.
+// Niente ricerca Google: con il livello gratuito viene sempre rifiutata e farebbe solo perdere tempo.
+const GEM_FAST = [['gemini-3-flash-preview', 'minimal'], ['gemini-3.5-flash-lite', 'minimal'], ['gemini-flash-lite-latest', 'minimal']];
+// una richiesta in streaming: onText riceve il testo man mano; se entro `wait` ms non arriva nulla si rinuncia
+async function gemStream(model, thinking, contents, system, onText, wait) {
+  const ctl = new AbortController();
+  let timer = setTimeout(() => ctl.abort(), wait), text = '', cut = false;
+  try {
+    const generationConfig = { temperature: 0.4, maxOutputTokens: 4096 };
+    if (thinking) generationConfig.thinkingConfig = { thinkingLevel: thinking };
+    const r = await fetch(`${GEM_API}/models/${model}:streamGenerateContent?alt=sse`, { method: 'POST', signal: ctl.signal,
+      headers: { 'x-goog-api-key': gemKey(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contents, systemInstruction: { parts: [{ text: system }] }, generationConfig }) });
+    if (!r.ok) {
       const err = await r.json().catch(() => ({}));
-      lastErr = Object.assign(new Error(err.error?.message || 'Errore ' + r.status), { status: r.status });
-      if (r.status === 401 || (r.status === 403 && /API key|permission|credential/i.test(lastErr.message))) throw Object.assign(lastErr, { auth: true });
-      if (withSearch && (r.status === 429 || r.status === 400 || r.status === 403)) {   // ricerca non disponibile: stesso modello senza ricerca
-        if (r.status === 429) try { localStorage.setItem(GEM_NOSEARCH, String(Date.now())); } catch { }
-        continue;
-      }
-      break;   // 404 (modello ritirato), 429 sul modello, 503 (sovraccarico): prova il modello successivo
+      const msg = err.error?.message || 'Errore ' + r.status;
+      throw Object.assign(new Error(msg), { status: r.status, auth: r.status === 401 || (/API key|credential/i.test(msg) && (r.status === 400 || r.status === 403)) });
     }
-  }
-  throw lastErr || new Error('Nessun modello Gemini disponibile');
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    const line = l => {
+      if (!l.startsWith('data:')) return;
+      let j; try { j = JSON.parse(l.slice(5)); } catch { return; }
+      const cand = (j.candidates || [])[0] || {};
+      const t = (cand.content?.parts || []).filter(x => !x.thought).map(x => x.text || '').join('');
+      if (cand.finishReason && cand.finishReason !== 'STOP') cut = true;
+      if (t) { text += t; onText(text); }
+    };
+    for (;;) {
+      const { done, value } = await reader.read();
+      buf += done ? dec.decode() : dec.decode(value, { stream: true });
+      const lines = buf.split(/\r?\n/); buf = done ? '' : lines.pop();
+      lines.forEach(line);
+      if (done) break;
+      if (text) { clearTimeout(timer); timer = setTimeout(() => ctl.abort(), 20000); }   // già partito: tolleranza più ampia
+    }
+  } catch (e) {
+    if (!text) throw e.name === 'AbortError' ? new Error('Gemini è troppo lento in questo momento, riprova') : e;
+    cut = true;   // connessione caduta a metà: si tiene il testo arrivato
+  } finally { clearTimeout(timer); }
+  if (!text.trim()) throw new Error('Risposta vuota');
+  return { text: text.trim(), model, cut };
+}
+async function gemGenerate(contents, system, onText) {
+  let lastErr = null, limited = null;
+  const attempt = async (model, thinking, wait) => {
+    try { return await gemStream(model, thinking, contents, system, onText, wait); }
+    catch (e) { if (e.auth) throw e; if (e.status === 429) limited = e; lastErr = e; return null; }
+  };
+  for (const [model, thinking] of GEM_FAST) { const r = await attempt(model, thinking, 7000); if (r) return r; }
+  // nessuno dei rapidi risponde (nomi cambiati o limiti raggiunti): si prova con gli altri modelli della chiave
+  const others = (await gemModels()).filter(m => !GEM_FAST.some(f => f[0] === m) && !/pro|omni/.test(m)).slice(0, 2);
+  for (const model of others) { const r = await attempt(model, null, 45000); if (r) return r; }
+  throw limited || lastErr || new Error('Nessun modello Gemini disponibile');
 }
 const GEM_SYSTEM = () => `Sei l'assistente di "Rassegna", una rassegna stampa italiana. Oggi è ${new Date().toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}.
 Rispondi in italiano, in modo preciso, alla domanda SPECIFICA dell'utente.
 Regole:
 - NON riassumere e NON ripetere la notizia che l'utente ha già letto (te la fornisco solo come contesto): chi fa una domanda vuole informazioni in più.
 - Dai valore aggiunto: contesto, antefatti, cause, retroscena, dati e cifre, chi sono i protagonisti, cosa succede adesso, opinioni diverse, conseguenze.
-- Usa gli articoli forniti e, quando servono informazioni ulteriori, più recenti o di contesto, la ricerca Google.
+- Usa gli articoli forniti e le tue conoscenze generali. NON hai la ricerca web: avvisa che potrebbero mancare gli ultimi sviluppi solo se la domanda riguarda fatti recentissimi che gli articoli non coprono.
 - Se un'informazione non è confermata o non la trovi, dillo chiaramente. Non inventare nulla.
 - Stile: diretto, niente premesse ("Ecco…", "Certo…"). Di norma 80–220 parole; usa elenchi puntati brevi quando aiutano e il grassetto per i punti chiave.`;
 function storyContext(s) {
@@ -990,7 +1011,7 @@ function mdLite(t) {
 }
 async function aiAnswer(q, ctx, convo) {
   const box = document.createElement('div'); box.className = 'qa';
-  box.innerHTML = `<div class="q">${esc(q)}</div><div class="a"><p class="thinking">${I.spark} Gemini sta preparando la risposta… può richiedere fino a un minuto</p></div>`;
+  box.innerHTML = `<div class="q">${esc(q)}</div><div class="a"><p class="thinking">${I.spark} Gemini sta rispondendo…</p></div>`;
   $('#answers').prepend(box);
   box.scrollIntoView({ behavior: 'smooth', block: 'start' });
   let general = null;
@@ -999,14 +1020,14 @@ async function aiAnswer(q, ctx, convo) {
     convo.push({ role: 'user', parts: [{ text: `${c}\n\nDOMANDA: ${q}` }] });
   } else convo.push({ role: 'user', parts: [{ text: q }] });
   try {
-    const r = await gemGenerate(convo, GEM_SYSTEM());
+    const out = box.querySelector('.a');
+    // il testo compare mentre viene scritto (senza asterischi rimasti aperti)
+    const r = await gemGenerate(convo, GEM_SYSTEM(), t => { out.innerHTML = mdLite((t.match(/\*\*/g) || []).length % 2 ? t.replace(/\*\*(?!.*\*\*)/s, '') : t); });
     convo.push({ role: 'model', parts: [{ text: r.text }] });
     const arts = ctx ? ctx.articles.slice(0, 6) : (general ? general.stories.slice(0, 5).map(s => ({ ...s.articles[0], storyId: s.id })) : []);
-    const seen = new Set();
-    const web = r.web.filter(w => w.uri && !seen.has(w.title) && seen.add(w.title)).slice(0, 8);
     box.querySelector('.a').innerHTML = mdLite(r.text) + `
-      <div class="cites">${arts.map(a => a && a.link ? `<a href="${esc(a.link)}" target="_blank" rel="noopener">${esc(titleCase(a.src))}</a>` : '').join('')}${web.map(w => `<a href="${esc(w.uri)}" target="_blank" rel="noopener">🔎 ${esc(w.title || 'web')}</a>`).join('')}</div>
-      <div class="ai-foot">Gemini · ${esc(r.model)}${r.search ? (r.queries.length ? ' · ricerca: ' + esc(r.queries.slice(0, 2).join(', ')) : ' · con ricerca web') : ' · senza ricerca web'}</div>`;
+      <div class="cites">${arts.map(a => a && a.link ? `<a href="${esc(a.link)}" target="_blank" rel="noopener">${esc(titleCase(a.src))}</a>` : '').join('')}</div>
+      <div class="ai-foot">Gemini · ${esc(r.model)}${r.cut ? ' · risposta interrotta' : ''}</div>`;
   } catch (err) {
     convo.pop();
     if (err.auth) { try { localStorage.removeItem(GEM_KEY); } catch { } }
